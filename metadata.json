@@ -1,0 +1,6 @@
+{
+  "name": "VetSoft Web — Gestão Clínica Veterinária",
+  "description": "Sistema completo de gestão de clínica veterinária: painel gerencial, frente de caixa, agenda, animais, clientes, internação, estética, financeiro, estoque, orçamentos, mensagens e relatórios.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
