@@ -13,6 +13,7 @@ import { HospitalizationModule } from './modules/HospitalizationModule';
 import { GroomingModule } from './modules/GroomingModule';
 import { CashRegistersModule } from './modules/CashRegistersModule';
 import { CashFlowModule } from './modules/CashFlowModule';
+import { CommissionsModule } from './modules/CommissionsModule';
 import { FiscalModule } from './modules/FiscalModule';
 import { PurchasesModule } from './modules/PurchasesModule';
 import { ProductsModule } from './modules/ProductsModule';
@@ -57,6 +58,8 @@ function ClinicShell() {
         return <CashRegistersModule />;
       case 'financeiro-lancamentos':
         return <CashFlowModule />;
+      case 'financeiro-comissoes':
+        return <CommissionsModule />;
       case 'financeiro-fiscal':
         return <FiscalModule />;
       case 'estoque-compras':

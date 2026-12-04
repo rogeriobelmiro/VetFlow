@@ -596,7 +596,7 @@ export function AgendaModule() {
                 onChange={(e) => setFormAnimalId(Number(e.target.value))}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-[13px]"
               >
-                {animals.map((a) => (
+                {animals.slice(0, 150).map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name} — {a.clientName}
                   </option>

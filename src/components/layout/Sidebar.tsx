@@ -47,6 +47,7 @@ const NAV_ITEMS: NavGroup[] = [
     children: [
       { id: 'financeiro-caixas', label: 'Caixas' },
       { id: 'financeiro-lancamentos', label: 'Lançamentos' },
+      { id: 'financeiro-comissoes', label: 'Comissões' },
       { id: 'financeiro-fiscal', label: 'Menu Fiscal' },
     ],
   },

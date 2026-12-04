@@ -410,9 +410,9 @@ export function QuotesModule() {
                 }}
                 className="w-full px-3 py-1.5 border border-slate-300 rounded text-[13px]"
               >
-                {clients.map((c) => (
+                {clients.slice(0, 150).map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {c.name} (Cód: {c.id})
                   </option>
                 ))}
               </select>
@@ -436,7 +436,7 @@ export function QuotesModule() {
                 onChange={(e) => setSelectedProdId(Number(e.target.value))}
                 className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded text-[12.5px]"
               >
-                {products.map((p) => (
+                {products.slice(0, 150).map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} — {formatBRL(p.salePrice, true)}
                   </option>

@@ -13,14 +13,14 @@ import {
   MessageCircle,
   Pencil,
   MoreVertical,
-  ChevronLeft,
-  ChevronRight,
   X,
+  Upload,
 } from 'lucide-react';
 import { useClinic } from '../context/ClinicContext';
-import { Client } from '../types/clinic';
+import { Animal, Client } from '../types/clinic';
 import { formatBRL } from '../utils/formatters';
 import { Modal } from '../components/common/Modal';
+import { Pagination } from '../components/common/Pagination';
 
 export function ClientsModule() {
   const {
@@ -31,9 +31,11 @@ export function ClientsModule() {
     setSelectedClientIdForModal,
     setSelectedAnimalIdForModal,
     openWhatsAppModal,
+    importCsvFile,
     addToast,
   } = useClinic();
 
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const [onlyActive, setOnlyActive] = useState(true);
   const [page, setPage] = useState(1);
@@ -49,28 +51,43 @@ export function ClientsModule() {
   const [address, setAddress] = useState('');
   const [howFound, setHowFound] = useState('Instagram');
 
-  const pageSize = 10;
+  const pageSize = 20;
+
+  // Build O(1) lookup map from clientId -> animals so filtering 3,683 clients x 8,744 animals stays instant
+  const animalsByClientId = useMemo(() => {
+    const map = new Map<number, Animal[]>();
+    for (let i = 0; i < animals.length; i++) {
+      const a = animals[i];
+      if (!a.clientId) continue;
+      const list = map.get(a.clientId);
+      if (list) list.push(a);
+      else map.set(a.clientId, [a]);
+    }
+    return map;
+  }, [animals]);
 
   const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return clients.filter((c) => {
       if (onlyActive && c.status !== 'ATIVO') return false;
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        const clientPets = animals.filter((a) => a.clientId === c.id);
+      if (q) {
+        const clientPets = animalsByClientId.get(c.id) ?? [];
         return (
           c.name.toLowerCase().includes(q) ||
-          c.cpfCnpj.includes(q) ||
-          c.phone.includes(q) ||
+          c.cpfCnpj.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q) ||
           c.email.toLowerCase().includes(q) ||
+          String(c.id).includes(q) ||
           clientPets.some((a) => a.name.toLowerCase().includes(q))
         );
       }
       return true;
     });
-  }, [clients, animals, onlyActive, search]);
+  }, [clients, animalsByClientId, onlyActive, search]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const paginated = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const safePage = Math.min(page, totalPages);
+  const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const openCreateModal = () => {
     setEditingClient(null);
@@ -121,7 +138,7 @@ export function ClientsModule() {
     setFormOpen(false);
   };
 
-  const totalDisplay = 3664 + Math.max(0, clients.length - 18);
+  const totalDisplay = filtered.length;
 
   return (
     <div className="p-3.5 md:p-4 space-y-3">
@@ -173,9 +190,32 @@ export function ClientsModule() {
           <PlusCircle className="w-3.5 h-3.5" /> Incluir
         </button>
 
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".csv"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+              void importCsvFile('clients', file);
+              setPage(1);
+            }
+            e.target.value = '';
+          }}
+        />
         <button
           type="button"
-          onClick={() => addToast('Lista de clientes atualizada.', 'info')}
+          onClick={() => fileInputRef.current?.click()}
+          className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer"
+          title="Importar Lista de Clientes (.csv)"
+        >
+          <Upload className="w-3.5 h-3.5 text-[#337AB7]" /> Importar CSV
+        </button>
+
+        <button
+          type="button"
+          onClick={() => addToast(`${clients.length.toLocaleString('pt-BR')} clientes carregados.`, 'info')}
           className="p-2 rounded bg-[#337AB7] hover:bg-[#286090] text-white cursor-pointer"
           title="Atualizar"
         >
@@ -222,8 +262,8 @@ export function ClientsModule() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {paginated.map((c, idx) => {
-                const clientPets = animals.filter((a) => a.clientId === c.id);
-                const petCount = Math.max(1, clientPets.length);
+                const clientPets = animalsByClientId.get(c.id) ?? [];
+                const petCount = clientPets.length > 0 ? clientPets.length : (c.animalCount ?? 0);
                 return (
                   <tr key={c.id} className={idx % 2 === 0 ? 'bg-[#F8F9FA]' : 'bg-white'}>
                     <td className="py-2.5 px-3">
@@ -266,7 +306,7 @@ export function ClientsModule() {
                         className="px-2.5 py-1 rounded bg-[#5BC0DE] hover:bg-[#31B0D5] text-white text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer tabular-nums"
                       >
                         <PawPrint className="w-3.5 h-3.5 fill-white" />
-                        {clientPets.length > 0 ? clientPets.length : petCount}
+                        {petCount}
                         <ChevronDown className="w-3 h-3" />
                       </button>
 
@@ -356,39 +396,14 @@ export function ClientsModule() {
         </div>
       </div>
 
-      {/* Pagination */}
-      <div className="flex items-center gap-1 pt-1">
-        <button
-          type="button"
-          disabled={page === 1}
-          onClick={() => setPage((p) => Math.max(1, p - 1))}
-          className="w-8 h-8 rounded border border-slate-300 bg-white flex items-center justify-center text-slate-600 disabled:opacity-40 cursor-pointer"
-        >
-          <ChevronLeft className="w-4 h-4" />
-        </button>
-        {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-          <button
-            key={n}
-            type="button"
-            onClick={() => setPage(n)}
-            className={`w-8 h-8 rounded border text-[12.5px] font-medium tabular-nums cursor-pointer ${
-              page === n
-                ? 'bg-[#337AB7] border-[#337AB7] text-white'
-                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            {n}
-          </button>
-        ))}
-        <button
-          type="button"
-          disabled={page === totalPages}
-          onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-          className="w-8 h-8 rounded border border-slate-300 bg-white flex items-center justify-center text-slate-600 disabled:opacity-40 cursor-pointer"
-        >
-          <ChevronRight className="w-4 h-4" />
-        </button>
-      </div>
+      {/* Windowed Pagination */}
+      <Pagination
+        page={safePage}
+        totalPages={totalPages}
+        totalItems={filtered.length}
+        pageSize={pageSize}
+        onPageChange={setPage}
+      />
 
       {/* Create / Edit Client Modal */}
       <Modal

@@ -7,11 +7,13 @@ import {
   CashRegister,
   Client,
   ClinicSettings,
+  CommissionRecord,
   ComplementItem,
   FinancialEntry,
   FiscalDocument,
   GroomingAppointment,
   HospitalizationBox,
+  HospitalizationRecord,
   MedicalRecord,
   MessageTemplate,
   ModuleId,
@@ -44,8 +46,19 @@ import {
   SEED_VACCINES,
 } from '../data/seedData';
 import { formatDateTime, formatFullDate, formatShortDate, formatShortDateTime } from '../utils/formatters';
+import {
+  loadBundledCsvImports,
+  mergeInventoryCsv,
+  mergeLowStockCsv,
+  parseAnimalsCsv,
+  parseClientsCsv,
+  parseCommissionsCsv,
+  parseFinancialExtractCsv,
+  parseHospitalizationsCsv,
+  parseProductsCsv,
+} from '../utils/csvImporter';
 
-const STORAGE_KEY = 'vetsoft_web_clinic_state_v1';
+const STORAGE_KEY = 'vetflow_web_clinic_state_v2';
 
 interface PersistedState {
   settings: ClinicSettings;
@@ -55,8 +68,10 @@ interface PersistedState {
   vaccines: VaccineProtocol[];
   appointments: Appointment[];
   boxes: HospitalizationBox[];
+  hospitalizationRecords: HospitalizationRecord[];
   cashRegisters: CashRegister[];
   financialEntries: FinancialEntry[];
+  commissions: CommissionRecord[];
   purchases: Purchase[];
   products: ProductService[];
   quotes: Quote[];
@@ -81,10 +96,12 @@ function loadInitialState(): PersistedState {
         vaccines: parsed.vaccines ?? SEED_VACCINES,
         appointments: parsed.appointments ?? SEED_APPOINTMENTS,
         boxes: parsed.boxes ?? SEED_BOXES,
+        hospitalizationRecords: [],
         cashRegisters: parsed.cashRegisters ?? SEED_CASH_REGISTERS,
-        financialEntries: parsed.financialEntries ?? SEED_FINANCIAL_ENTRIES,
+        financialEntries: SEED_FINANCIAL_ENTRIES,
+        commissions: [],
         purchases: parsed.purchases ?? SEED_PURCHASES,
-        products: parsed.products ?? SEED_PRODUCTS,
+        products: SEED_PRODUCTS,
         quotes: parsed.quotes ?? SEED_QUOTES,
         complements: (parsed.complements ?? SEED_COMPLEMENTS).map((c) => ({
           ...c,
@@ -108,8 +125,10 @@ function loadInitialState(): PersistedState {
     vaccines: SEED_VACCINES,
     appointments: SEED_APPOINTMENTS,
     boxes: SEED_BOXES,
+    hospitalizationRecords: [],
     cashRegisters: SEED_CASH_REGISTERS,
     financialEntries: SEED_FINANCIAL_ENTRIES,
+    commissions: [],
     purchases: SEED_PURCHASES,
     products: SEED_PRODUCTS,
     quotes: SEED_QUOTES,
@@ -195,6 +214,19 @@ interface ClinicContextValue extends PersistedState {
   updateConfigRegistry: (key: string, items: string[]) => void;
   emitFiscalDoc: (id: string) => void;
   cancelFiscalDoc: (id: string) => void;
+  csvLoading: boolean;
+  importCsvFile: (
+    kind:
+      | 'clients'
+      | 'animals'
+      | 'financial'
+      | 'commissions'
+      | 'products'
+      | 'inventory'
+      | 'low-stock'
+      | 'hospitalizations',
+    file: File
+  ) => Promise<void>;
   resetDemoData: () => void;
 }
 
@@ -202,6 +234,7 @@ const ClinicContext = createContext<ClinicContextValue | null>(null);
 
 export function ClinicProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<PersistedState>(() => loadInitialState());
+  const [csvLoading, setCsvLoading] = useState(true);
   const [activeModule, setActiveModule] = useState<ModuleId>('painel');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -216,13 +249,148 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     value?: number;
   } | null>(null);
 
+  const dbConnectedRef = React.useRef(false);
+  const hydratedRef = React.useRef(false);
+
+  const syncToApi = (url: string, method: 'POST' | 'PUT', body: unknown) => {
+    if (!dbConnectedRef.current) return;
+    fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(() => {
+      // Keep UI responsive if transient network issue occurs
+    });
+  };
+
+  // Load clinic data from PostgreSQL (/api/bootstrap), falling back to bundled CSV exports if DB is not configured
   useEffect(() => {
+    let cancelled = false;
+
+    async function hydrate() {
+      try {
+        const res = await fetch('/api/bootstrap');
+        if (res.ok) {
+          const data = (await res.json()) as {
+            clients?: Client[];
+            animals?: Animal[];
+            financialEntries?: FinancialEntry[];
+            commissions?: CommissionRecord[];
+            products?: ProductService[];
+            hospitalizationRecords?: HospitalizationRecord[];
+            collections?: Partial<PersistedState>;
+          };
+          if (cancelled) return;
+          dbConnectedRef.current = true;
+          const col = data.collections ?? {};
+          setState((prev) => ({
+            ...prev,
+            settings: (col.settings as ClinicSettings | undefined) ?? prev.settings,
+            medicalRecords: (col.medicalRecords as MedicalRecord[] | undefined) ?? prev.medicalRecords,
+            vaccines: (col.vaccines as VaccineProtocol[] | undefined) ?? prev.vaccines,
+            appointments: (col.appointments as Appointment[] | undefined) ?? prev.appointments,
+            boxes: (col.boxes as HospitalizationBox[] | undefined) ?? prev.boxes,
+            cashRegisters: (col.cashRegisters as CashRegister[] | undefined) ?? prev.cashRegisters,
+            purchases: (col.purchases as Purchase[] | undefined) ?? prev.purchases,
+            quotes: (col.quotes as Quote[] | undefined) ?? prev.quotes,
+            complements: (col.complements as ComplementItem[] | undefined) ?? prev.complements,
+            messageTemplates: (col.messageTemplates as MessageTemplate[] | undefined) ?? prev.messageTemplates,
+            sentMessages: (col.sentMessages as SentMessage[] | undefined) ?? prev.sentMessages,
+            grooming: (col.grooming as GroomingAppointment[] | undefined) ?? prev.grooming,
+            fiscalDocs: (col.fiscalDocs as FiscalDocument[] | undefined) ?? prev.fiscalDocs,
+            configRegistries: (col.configRegistries as Record<string, string[]> | undefined) ?? prev.configRegistries,
+            clients: data.clients && data.clients.length > 0 ? data.clients : prev.clients,
+            animals: data.animals && data.animals.length > 0 ? data.animals : prev.animals,
+            financialEntries:
+              data.financialEntries && data.financialEntries.length > 0
+                ? data.financialEntries
+                : prev.financialEntries,
+            commissions: data.commissions && data.commissions.length > 0 ? data.commissions : prev.commissions,
+            products:
+              data.products && data.products.length > 0
+                ? data.products
+                : (col.products as ProductService[] | undefined) ?? prev.products,
+            hospitalizationRecords:
+              data.hospitalizationRecords && data.hospitalizationRecords.length > 0
+                ? data.hospitalizationRecords
+                : prev.hospitalizationRecords,
+          }));
+          hydratedRef.current = true;
+          setCsvLoading(false);
+          return;
+        }
+      } catch {
+        // Fall back to bundled CSV exports
+      }
+
+      try {
+        const imported = await loadBundledCsvImports();
+        if (cancelled) return;
+        setState((prev) => ({
+          ...prev,
+          clients: imported.clients.length > 0 ? imported.clients : prev.clients,
+          animals: imported.animals.length > 0 ? imported.animals : prev.animals,
+          financialEntries:
+            imported.financialEntries.length > 0 ? imported.financialEntries : prev.financialEntries,
+          commissions: imported.commissions.length > 0 ? imported.commissions : prev.commissions,
+          products: imported.products.length > 0 ? imported.products : prev.products,
+          hospitalizationRecords:
+            imported.hospitalizationRecords.length > 0
+              ? imported.hospitalizationRecords
+              : prev.hospitalizationRecords,
+        }));
+      } finally {
+        if (!cancelled) {
+          hydratedRef.current = true;
+          setCsvLoading(false);
+        }
+      }
+    }
+
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist operational clinic state (localStorage cache + debounced PostgreSQL sync)
+  useEffect(() => {
+    const {
+      clients: _c,
+      animals: _a,
+      financialEntries: _f,
+      commissions: _cm,
+      products: _p,
+      hospitalizationRecords: _hr,
+      ...lightweight
+    } = state;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(lightweight));
     } catch {
       // storage quota fallback
     }
-  }, [state]);
+
+    if (!dbConnectedRef.current || !hydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      syncToApi('/api/clinic-state', 'PUT', lightweight);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    state.settings,
+    state.medicalRecords,
+    state.vaccines,
+    state.appointments,
+    state.boxes,
+    state.cashRegisters,
+    state.purchases,
+    state.quotes,
+    state.complements,
+    state.messageTemplates,
+    state.sentMessages,
+    state.grooming,
+    state.fiscalDocs,
+    state.configRegistries,
+  ]);
 
   const addToast = (message: string, type: ToastMessage['type'] = 'success') => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -242,7 +410,8 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addClient = (clientData: Omit<Client, 'id' | 'createdAt' | 'createdBy'>): Client => {
-    const nextId = Math.max(3683, ...state.clients.map((c) => c.id)) + 1;
+    const maxId = state.clients.reduce((max, c) => (c.id > max ? c.id : max), 3683);
+    const nextId = maxId + 1;
     const created: Client = {
       ...clientData,
       id: nextId,
@@ -250,15 +419,19 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       createdAt: formatShortDateTime(),
     };
     setState((prev) => ({ ...prev, clients: [created, ...prev.clients] }));
+    syncToApi('/api/clients', 'POST', created);
     addToast(`Cliente ${created.name} cadastrado com sucesso (Cód: ${created.id}).`);
     return created;
   };
 
   const updateClient = (id: number, partial: Partial<Client>) => {
+    const existing = state.clients.find((c) => c.id === id);
+    const merged = existing ? { ...existing, ...partial } : null;
     setState((prev) => ({
       ...prev,
       clients: prev.clients.map((c) => (c.id === id ? { ...c, ...partial } : c)),
     }));
+    if (merged) syncToApi(`/api/clients/${id}`, 'PUT', merged);
     addToast('Cadastro do cliente atualizado.');
   };
 
@@ -268,26 +441,26 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
 
     const paymentCode = Math.floor(6620 + Math.random() * 200);
     const openRegister = state.cashRegisters.find((r) => r.status === 'ABERTO');
+    const updatedBalance = Math.max(0, Number((client.balance - amount).toFixed(2)));
+    const newFe: FinancialEntry = {
+      id: `fe-${Date.now()}`,
+      date: formatShortDate(),
+      fullDate: new Date().toISOString().slice(0, 10),
+      type: 'receita',
+      status: 'realizado',
+      description: `Pagamento #${paymentCode} - Quitação de Débitos`,
+      subDescription: client.name,
+      cashRegister: openRegister?.name ?? 'Caixa Geral',
+      paymentMethod,
+      account: paymentMethod === 'Dinheiro' ? 'Caixa Geral' : 'Meu Banco',
+      netValue: amount,
+      category: 'Quitação de Débitos',
+    };
 
     setState((prev) => {
       const updatedClients = prev.clients.map((c) =>
-        c.id === clientId ? { ...c, balance: Math.max(0, Number((c.balance - amount).toFixed(2))) } : c
+        c.id === clientId ? { ...c, balance: updatedBalance } : c
       );
-
-      const newFe: FinancialEntry = {
-        id: `fe-${Date.now()}`,
-        date: formatShortDate(),
-        fullDate: new Date().toISOString().slice(0, 10),
-        type: 'receita',
-        status: 'realizado',
-        description: `Pagamento #${paymentCode} - Quitação de Débitos`,
-        subDescription: client.name,
-        cashRegister: openRegister?.name ?? 'Caixa Geral',
-        paymentMethod,
-        account: paymentMethod === 'Dinheiro' ? 'Caixa Geral' : 'Meu Banco',
-        netValue: amount,
-        category: 'Quitação de Débitos',
-      };
 
       const updatedRegisters = openRegister
         ? prev.cashRegisters.map((reg) =>
@@ -322,22 +495,29 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       };
     });
 
+    syncToApi(`/api/clients/${clientId}`, 'PUT', { ...client, balance: updatedBalance });
+    syncToApi('/api/financial', 'POST', newFe);
+
     addToast(`Recebimento de R$ ${amount.toFixed(2).replace('.', ',')} registrado para ${client.name}.`);
   };
 
   const addAnimal = (animalData: Omit<Animal, 'id'>): Animal => {
-    const nextId = Math.max(8751, ...state.animals.map((a) => a.id)) + 1;
-    const created: Animal = { ...animalData, id: nextId };
+    const maxId = state.animals.reduce((acc, a) => (a.id > acc ? a.id : acc), 8751);
+    const created: Animal = { ...animalData, id: maxId + 1 };
     setState((prev) => ({ ...prev, animals: [created, ...prev.animals] }));
+    syncToApi('/api/animals', 'POST', created);
     addToast(`Animal ${created.name} cadastrado com sucesso (Cód: ${created.id}).`);
     return created;
   };
 
   const updateAnimal = (id: number, partial: Partial<Animal>) => {
+    const existing = state.animals.find((a) => a.id === id);
+    const merged = existing ? { ...existing, ...partial } : null;
     setState((prev) => ({
       ...prev,
       animals: prev.animals.map((a) => (a.id === id ? { ...a, ...partial } : a)),
     }));
+    if (merged) syncToApi(`/api/animals/${id}`, 'PUT', merged);
     addToast('Ficha do animal atualizada.');
   };
 
@@ -437,8 +617,33 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
 
   const dischargeBox = (boxNumber: number) => {
     const box = state.boxes.find((b) => b.boxNumber === boxNumber);
+    let createdHistory: HospitalizationRecord | null = null;
+    if (box && box.occupied && box.animalName) {
+      const animal = state.animals.find((a) => a.id === box.animalId);
+      const nextHospId = state.hospitalizationRecords.reduce((m, r) => (r.id > m ? r.id : m), 416) + 1;
+      createdHistory = {
+        id: nextHospId,
+        animalId: box.animalId ?? 0,
+        animalName: box.animalName,
+        species: animal?.species ?? 'Canino',
+        breed: animal?.breed ?? 'SRD',
+        size: animal?.size?.replace('Porte ', '') ?? '—',
+        weightKg: box.weightKg ?? animal?.weightKg,
+        clientId: box.clientId ?? 0,
+        clientName: box.clientName ?? 'Não informado',
+        boxLabel: box.label,
+        admittedAt: box.admittedAt ?? formatDateTime(),
+        admittedBy: state.settings.currentUser,
+        dischargedAt: formatDateTime(),
+        dischargedBy: state.settings.currentUser,
+      };
+    }
+
     setState((prev) => ({
       ...prev,
+      hospitalizationRecords: createdHistory
+        ? [createdHistory, ...prev.hospitalizationRecords]
+        : prev.hospitalizationRecords,
       boxes: prev.boxes.map((b) =>
         b.boxNumber === boxNumber
           ? {
@@ -451,6 +656,9 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
           : b
       ),
     }));
+    if (createdHistory) {
+      syncToApi('/api/hospitalizations', 'POST', createdHistory);
+    }
     addToast(`Alta clínica registrada para ${box?.animalName ?? 'paciente'} (${box?.label}).`);
   };
 
@@ -706,6 +914,34 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     const saleNumber = Math.floor(6630 + Math.random() * 500);
     const subtotal = items.reduce((sum, i) => sum + i.qty * i.unitPrice, 0);
     const total = Math.max(0, subtotal - discount);
+    const registerName = state.cashRegisters.find((r) => r.id === registerId)?.name ?? 'Caixa Geral';
+    const ts = Date.now();
+    const newEntries: FinancialEntry[] = payments.map((p, idx) => ({
+      id: `fe-pos-${ts}-${idx}`,
+      date: formatShortDate(),
+      fullDate: new Date().toISOString().slice(0, 10),
+      type: 'receita',
+      status: 'realizado',
+      description: `Venda PDV #${saleNumber}`,
+      subDescription: client?.name || 'Consumidor Final',
+      cashRegister: registerName,
+      paymentMethod: p.method,
+      account: p.method === 'Dinheiro' ? 'Caixa Geral' : 'Meu Banco',
+      installment: p.installments > 1 ? `1 de ${p.installments}` : undefined,
+      netValue: p.amount,
+      category: 'Frente de Caixa (PDV)',
+    }));
+
+    const modifiedProducts: ProductService[] = [];
+    for (const item of items) {
+      const prod = state.products.find((p) => p.id === item.product.id);
+      if (prod && prod.type === 'Prod' && prod.stock !== null) {
+        modifiedProducts.push({
+          ...prod,
+          stock: Math.max(0, Number((prod.stock - item.qty).toFixed(3))),
+        });
+      }
+    }
 
     setState((prev) => {
       // Update stock
@@ -716,7 +952,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       });
 
       const newMovements: CashMovement[] = payments.map((p, idx) => ({
-        id: `cm-pos-${Date.now()}-${idx}`,
+        id: `cm-pos-${ts}-${idx}`,
         dateTime: formatShortDateTime(),
         user: prev.settings.currentUser,
         type: 'venda',
@@ -726,22 +962,6 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         outflow: 0,
         paymentMethod: p.method,
         nfseStatus: 'NÃO EMITIDA',
-      }));
-
-      const newEntries: FinancialEntry[] = payments.map((p, idx) => ({
-        id: `fe-pos-${Date.now()}-${idx}`,
-        date: formatShortDate(),
-        fullDate: new Date().toISOString().slice(0, 10),
-        type: 'receita',
-        status: 'realizado',
-        description: `Venda PDV #${saleNumber}`,
-        subDescription: client?.name || 'Consumidor Final',
-        cashRegister: prev.cashRegisters.find((r) => r.id === registerId)?.name ?? 'Caixa Geral',
-        paymentMethod: p.method,
-        account: p.method === 'Dinheiro' ? 'Caixa Geral' : 'Meu Banco',
-        installment: p.installments > 1 ? `1 de ${p.installments}` : undefined,
-        netValue: p.amount,
-        category: 'Frente de Caixa (PDV)',
       }));
 
       const updatedRegisters = prev.cashRegisters.map((r) =>
@@ -756,6 +976,13 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       };
     });
 
+    if (newEntries.length > 0) {
+      syncToApi('/api/financial', 'POST', { items: newEntries });
+    }
+    if (modifiedProducts.length > 0) {
+      syncToApi('/api/products', 'POST', { items: modifiedProducts });
+    }
+
     addToast(`Venda #${saleNumber} finalizada (R$ ${total.toFixed(2).replace('.', ',')})!`);
   };
 
@@ -767,6 +994,7 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       fullDate: new Date().toISOString().slice(0, 10),
     };
     setState((prev) => ({ ...prev, financialEntries: [newEntry, ...prev.financialEntries] }));
+    syncToApi('/api/financial', 'POST', newEntry);
     addToast(
       entry.type === 'despesa' ? 'Despesa lançada no fluxo de caixa.' : 'Receita lançada no fluxo de caixa.'
     );
@@ -779,6 +1007,19 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
       id: nextId,
       entryDate: formatDateTime(),
     };
+    const modifiedProducts: ProductService[] = [];
+    if (purchase.items?.length) {
+      for (const item of purchase.items) {
+        const prod = state.products.find((p) => p.id === item.productId);
+        if (prod && prod.stock !== null) {
+          modifiedProducts.push({
+            ...prod,
+            stock: Number((prod.stock + item.qty).toFixed(3)),
+            costPrice: item.unitCost || prod.costPrice,
+          });
+        }
+      }
+    }
     setState((prev) => {
       const updatedProducts = purchase.items?.length
         ? prev.products.map((prod) => {
@@ -798,6 +1039,9 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
         products: updatedProducts,
       };
     });
+    if (modifiedProducts.length > 0) {
+      syncToApi('/api/products', 'POST', { items: modifiedProducts });
+    }
     addToast(`Compra NF ${purchase.nfNumber} registrada e estoque atualizado.`);
   };
 
@@ -807,18 +1051,22 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addProduct = (product: Omit<ProductService, 'id'>): ProductService => {
-    const nextId = Math.max(2010, ...state.products.map((p) => p.id)) + 1;
+    const nextId = state.products.reduce((max, p) => (p.id > max ? p.id : max), 2010) + 1;
     const created: ProductService = { ...product, id: nextId };
     setState((prev) => ({ ...prev, products: [created, ...prev.products] }));
+    syncToApi('/api/products', 'POST', created);
     addToast(`${created.type === 'Prod' ? 'Produto' : 'Serviço'} "${created.name}" incluído.`);
     return created;
   };
 
   const updateProduct = (id: number, partial: Partial<ProductService>) => {
+    const existing = state.products.find((p) => p.id === id);
+    const merged = existing ? { ...existing, ...partial } : null;
     setState((prev) => ({
       ...prev,
       products: prev.products.map((p) => (p.id === id ? { ...p, ...partial } : p)),
     }));
+    if (merged) syncToApi(`/api/products/${id}`, 'PUT', merged);
     addToast('Produto/Serviço atualizado.');
   };
 
@@ -998,16 +1246,126 @@ export function ClinicProvider({ children }: { children: React.ReactNode }) {
     addToast('Documento fiscal cancelado.', 'warning');
   };
 
+  const importCsvFile = async (
+    kind:
+      | 'clients'
+      | 'animals'
+      | 'financial'
+      | 'commissions'
+      | 'products'
+      | 'inventory'
+      | 'low-stock'
+      | 'hospitalizations',
+    file: File
+  ) => {
+    const text = await file.text();
+    if (kind === 'clients') {
+      const parsed = parseClientsCsv(text);
+      if (parsed.length === 0) {
+        addToast('Nenhum cliente válido encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, clients: parsed }));
+      syncToApi('/api/import/clients', 'POST', { items: parsed });
+      addToast(`${parsed.length.toLocaleString('pt-BR')} clientes importados com sucesso!`);
+    } else if (kind === 'animals') {
+      const map = new Map<string, number>();
+      state.clients.forEach((c) => map.set(c.name.toUpperCase(), c.id));
+      const parsed = parseAnimalsCsv(text, map);
+      if (parsed.length === 0) {
+        addToast('Nenhum animal válido encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, animals: parsed }));
+      syncToApi('/api/import/animals', 'POST', { items: parsed });
+      addToast(`${parsed.length.toLocaleString('pt-BR')} animais importados com sucesso!`);
+    } else if (kind === 'financial') {
+      const parsed = parseFinancialExtractCsv(text);
+      if (parsed.length === 0) {
+        addToast('Nenhum lançamento financeiro encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, financialEntries: parsed }));
+      syncToApi('/api/import/financial', 'POST', { items: parsed });
+      addToast(`${parsed.length.toLocaleString('pt-BR')} lançamentos financeiros importados!`);
+    } else if (kind === 'commissions') {
+      const parsed = parseCommissionsCsv(text);
+      if (parsed.length === 0) {
+        addToast('Nenhum registro de comissão encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, commissions: parsed }));
+      syncToApi('/api/import/commissions', 'POST', { items: parsed });
+      addToast(`${parsed.length.toLocaleString('pt-BR')} registros de comissões importados!`);
+    } else if (kind === 'products') {
+      const parsed = parseProductsCsv(text);
+      if (parsed.length === 0) {
+        addToast('Nenhum produto/serviço válido encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, products: parsed }));
+      syncToApi('/api/import/products', 'POST', { items: parsed });
+      addToast(`${parsed.length.toLocaleString('pt-BR')} produtos e serviços importados!`);
+    } else if (kind === 'inventory') {
+      const merged = mergeInventoryCsv(state.products, text);
+      if (merged.matchedCount + merged.addedCount === 0) {
+        addToast('Nenhum item de inventário válido encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, products: merged.products }));
+      syncToApi('/api/import/products', 'POST', { items: merged.products });
+      addToast(
+        `Inventário atualizado: ${(merged.matchedCount + merged.addedCount).toLocaleString('pt-BR')} itens processados!`
+      );
+    } else if (kind === 'low-stock') {
+      const merged = mergeLowStockCsv(state.products, text);
+      if (merged.matchedCount + merged.addedCount === 0) {
+        addToast('Nenhum alerta de estoque baixo encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, products: merged.products }));
+      syncToApi('/api/import/products', 'POST', { items: merged.products });
+      addToast(
+        `Estoque baixo atualizado: ${(merged.matchedCount + merged.addedCount).toLocaleString('pt-BR')} alertas importados!`
+      );
+    } else if (kind === 'hospitalizations') {
+      const parsed = parseHospitalizationsCsv(text);
+      if (parsed.length === 0) {
+        addToast('Nenhum registro de internação encontrado no CSV.', 'error');
+        return;
+      }
+      setState((prev) => ({ ...prev, hospitalizationRecords: parsed }));
+      syncToApi('/api/import/hospitalizations', 'POST', { items: parsed });
+      addToast(`${parsed.length.toLocaleString('pt-BR')} registros de internações importados!`);
+    }
+  };
+
   const resetDemoData = () => {
     localStorage.removeItem(STORAGE_KEY);
-    setState(loadInitialState());
-    addToast('Dados restaurados para o padrão inicial.', 'info');
+    setCsvLoading(true);
+    loadBundledCsvImports().then((imported) => {
+      const base = loadInitialState();
+      setState({
+        ...base,
+        clients: imported.clients.length > 0 ? imported.clients : base.clients,
+        animals: imported.animals.length > 0 ? imported.animals : base.animals,
+        financialEntries:
+          imported.financialEntries.length > 0 ? imported.financialEntries : base.financialEntries,
+        commissions: imported.commissions,
+        products: imported.products.length > 0 ? imported.products : base.products,
+        hospitalizationRecords: imported.hospitalizationRecords,
+      });
+      setCsvLoading(false);
+      addToast('Dados restaurados a partir dos arquivos importados.', 'info');
+    });
   };
 
   return (
     <ClinicContext.Provider
       value={{
         ...state,
+        csvLoading,
+        importCsvFile,
         activeModule,
         setActiveModule,
         sidebarCollapsed,

@@ -712,11 +712,17 @@ export function PosModule() {
               Consumidor Final (sem cadastro)
             </button>
             {clients
-              .filter(
-                (c) =>
-                  c.name.toLowerCase().includes(clientSearch.toLowerCase()) ||
-                  c.cpfCnpj.includes(clientSearch)
-              )
+              .filter((c) => {
+                const q = clientSearch.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  c.name.toLowerCase().includes(q) ||
+                  c.cpfCnpj.toLowerCase().includes(q) ||
+                  c.phone.toLowerCase().includes(q) ||
+                  String(c.id).includes(q)
+                );
+              })
+              .slice(0, 60)
               .map((c) => (
                 <button
                   key={c.id}
@@ -748,12 +754,13 @@ export function PosModule() {
       <Modal
         open={catalogModalOpen}
         onClose={() => setCatalogModalOpen(false)}
-        title="Selecionar Produtos / Serviços (F6)"
+        title={`Selecionar Produtos / Serviços (F6) — ${products.length.toLocaleString('pt-BR')} itens`}
         size="lg"
       >
         <div className="max-h-[60vh] overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded">
           {products
             .filter((p) => p.status === 'ATIVO')
+            .slice(0, 100)
             .map((p) => (
               <div
                 key={p.id}
@@ -788,7 +795,7 @@ export function PosModule() {
       <Modal open={priceCheckOpen} onClose={() => setPriceCheckOpen(false)} title="Consultar Preços" size="md">
         <div className="space-y-3">
           <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded">
-            {products.map((p) => (
+            {products.slice(0, 120).map((p) => (
               <div key={p.id} className="px-3 py-2 flex items-center justify-between text-[12.5px]">
                 <span className="truncate pr-2">{p.name}</span>
                 <span className="font-bold text-[#337AB7] tabular-nums whitespace-nowrap">

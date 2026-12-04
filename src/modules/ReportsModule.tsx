@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { FileText, ChevronDown, ChevronUp, Download, Printer } from 'lucide-react';
 import { useClinic } from '../context/ClinicContext';
 import { exportToCSV, formatBRL } from '../utils/formatters';
+import { Pagination } from '../components/common/Pagination';
 
 interface ReportDef {
   id: string;
@@ -28,7 +29,8 @@ const REPORT_CATEGORIES: { name: string; reports: ReportDef[] }[] = [
     name: 'Produtos/Serviços',
     reports: [
       { id: 'produtos-catalogo', label: 'Tabela de preços e margens' },
-      { id: 'produtos-estoque-zero', label: 'Produtos com estoque zerado/mínimo' },
+      { id: 'produtos-inventario', label: 'Inventário valorizado de estoque' },
+      { id: 'produtos-estoque-zero', label: 'Produtos com estoque baixo / mínimo' },
     ],
   },
   {
@@ -52,7 +54,11 @@ const REPORT_CATEGORIES: { name: string; reports: ReportDef[] }[] = [
   },
   {
     name: 'Comissões/Participações',
-    reports: [{ id: 'comissoes-atendimentos', label: 'Atendimentos por profissional' }],
+    reports: [
+      { id: 'comissoes-profissional', label: 'Resumo de comissões por profissional' },
+      { id: 'comissoes-grupo', label: 'Comissões por grupo de produto/serviço' },
+      { id: 'comissoes-atendimentos', label: 'Atendimentos clínicos por profissional' },
+    ],
   },
   {
     name: 'Compras',
@@ -72,7 +78,10 @@ const REPORT_CATEGORIES: { name: string; reports: ReportDef[] }[] = [
   },
   {
     name: 'Internação',
-    reports: [{ id: 'internacao-ocupacao', label: 'Pacientes atualmente internados' }],
+    reports: [
+      { id: 'internacao-ocupacao', label: 'Pacientes atualmente internados' },
+      { id: 'internacao-historico', label: 'Histórico completo de internações' },
+    ],
   },
   {
     name: 'Planos/Pacotes',
@@ -95,11 +104,15 @@ export function ReportsModule() {
     fiscalDocs,
     grooming,
     boxes,
+    hospitalizationRecords,
     configRegistries,
+    commissions,
   } = useClinic();
 
   const [expandedCat, setExpandedCat] = useState<string | null>(null);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 100;
 
   const reportData = useMemo<{
     title: string;
@@ -174,13 +187,65 @@ export function ReportsModule() {
             formatBRL(p.salePrice, true),
           ]),
         };
-      case 'produtos-estoque-zero': {
-        const low = products.filter((p) => p.type === 'Prod' && (p.stock ?? 0) <= (p.minStock ?? 0));
+      case 'produtos-inventario': {
+        const stocked = products.filter(
+          (p) => p.type === 'Prod' && ((p.stock ?? 0) > 0 || p.unit || p.supplier)
+        );
+        const totalCost = stocked.reduce((s, p) => s + (p.stock ?? 0) * p.costPrice, 0);
+        const totalSale = stocked.reduce((s, p) => s + (p.stock ?? 0) * p.salePrice, 0);
         return {
-          title: 'Produtos com Estoque Zerado ou Mínimo',
-          summary: `${low.length} produtos necessitam reposição`,
-          headers: ['Cód', 'Produto', 'Grupo', 'Estoque Atual', 'Custo Unit.'],
-          rows: low.map((p) => [p.id, p.name, p.group, p.stock ?? 0, formatBRL(p.costPrice, true)]),
+          title: 'Inventário Valorizado de Estoque',
+          summary: `${stocked.length.toLocaleString('pt-BR')} itens · Custo Total: ${formatBRL(
+            totalCost,
+            true
+          )} · Venda Total: ${formatBRL(totalSale, true)}`,
+          headers: [
+            'Cód',
+            'Produto',
+            'Un.',
+            'Fornecedor',
+            'Estoque',
+            'Vl Custo',
+            'Custo Total',
+            'Vl Venda',
+            'Venda Total',
+          ],
+          rows: stocked.map((p) => {
+            const qty = p.stock ?? 0;
+            return [
+              p.id,
+              p.name,
+              p.unit ?? '—',
+              p.supplier ?? '—',
+              qty.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 3 }),
+              formatBRL(p.costPrice, true),
+              formatBRL(qty * p.costPrice, true),
+              formatBRL(p.salePrice, true),
+              formatBRL(qty * p.salePrice, true),
+            ];
+          }),
+        };
+      }
+      case 'produtos-estoque-zero': {
+        const low = products.filter(
+          (p) =>
+            p.stockAlertStatus !== undefined ||
+            (p.type === 'Prod' && p.minStock !== undefined && (p.stock ?? 0) <= p.minStock)
+        );
+        return {
+          title: 'Produtos com Estoque Baixo / Mínimo',
+          summary: `${low.length.toLocaleString('pt-BR')} produtos em alerta de reposição`,
+          headers: ['Cód', 'Produto', 'Grupo', 'Situação', 'Est. Mín', 'Est. Máx', 'Est. Atual', 'Fornecedor'],
+          rows: low.map((p) => [
+            p.id,
+            p.name,
+            p.group,
+            p.stockAlertStatus ?? 'Abaixo',
+            p.minStock ?? 0,
+            p.maxStock ?? 0,
+            p.stock ?? 0,
+            p.supplier ?? '—',
+          ]),
         };
       }
       case 'caixas-historico':
@@ -250,6 +315,66 @@ export function ReportsModule() {
             a.status,
           ]),
         };
+      case 'comissoes-profissional': {
+        const byUser = new Map<string, { records: number; items: number; sales: number; comm: number }>();
+        let totalSales = 0;
+        let totalComm = 0;
+        for (let i = 0; i < commissions.length; i++) {
+          const c = commissions[i];
+          totalSales += c.totalValue;
+          totalComm += c.commissionValue;
+          const prev = byUser.get(c.user);
+          if (prev) {
+            prev.records += 1;
+            prev.items += c.qty;
+            prev.sales += c.totalValue;
+            prev.comm += c.commissionValue;
+          } else {
+            byUser.set(c.user, { records: 1, items: c.qty, sales: c.totalValue, comm: c.commissionValue });
+          }
+        }
+        const sorted = Array.from(byUser.entries()).sort((a, b) => b[1].comm - a[1].comm);
+        return {
+          title: 'Resumo de Comissões por Profissional',
+          summary: `${commissions.length.toLocaleString('pt-BR')} registros · Vendas: ${formatBRL(totalSales, true)} · Repasse: ${formatBRL(totalComm, true)}`,
+          headers: ['Profissional', 'Lançamentos', 'Qtd Itens', 'Total Vendas', '% Médio', 'Total Repasse'],
+          rows: sorted.map(([user, d]) => [
+            user,
+            d.records.toLocaleString('pt-BR'),
+            d.items.toLocaleString('pt-BR'),
+            formatBRL(d.sales, true),
+            d.sales > 0 ? `${((d.comm / d.sales) * 100).toFixed(2).replace('.', ',')}%` : '0,00%',
+            formatBRL(d.comm, true),
+          ]),
+        };
+      }
+      case 'comissoes-grupo': {
+        const byGroup = new Map<string, { records: number; sales: number; comm: number }>();
+        for (let i = 0; i < commissions.length; i++) {
+          const c = commissions[i];
+          const key = c.group || 'Sem grupo';
+          const prev = byGroup.get(key);
+          if (prev) {
+            prev.records += 1;
+            prev.sales += c.totalValue;
+            prev.comm += c.commissionValue;
+          } else {
+            byGroup.set(key, { records: 1, sales: c.totalValue, comm: c.commissionValue });
+          }
+        }
+        const sorted = Array.from(byGroup.entries()).sort((a, b) => b[1].comm - a[1].comm);
+        return {
+          title: 'Comissões por Grupo de Produto/Serviço',
+          summary: `${sorted.length} grupos · ${commissions.length.toLocaleString('pt-BR')} registros`,
+          headers: ['Grupo', 'Lançamentos', 'Total Vendas', 'Total Repasse'],
+          rows: sorted.map(([g, d]) => [
+            g,
+            d.records.toLocaleString('pt-BR'),
+            formatBRL(d.sales, true),
+            formatBRL(d.comm, true),
+          ]),
+        };
+      }
       case 'comissoes-atendimentos':
         return {
           title: 'Atendimentos por Profissional',
@@ -305,6 +430,35 @@ export function ReportsModule() {
           ]),
         };
       }
+      case 'internacao-historico':
+        return {
+          title: 'Histórico Completo de Internações',
+          summary: `${hospitalizationRecords.length.toLocaleString('pt-BR')} internações registradas`,
+          headers: [
+            '#',
+            'Animal',
+            'Espécie / Raça',
+            'Peso (Kg)',
+            'Tutor(a)',
+            'Alojamento',
+            'Dt. Admissão',
+            'Usu. Adm.',
+            'Dt. Alta/Óbito',
+            'Usu. Alta',
+          ],
+          rows: hospitalizationRecords.map((h) => [
+            h.id,
+            `${h.animalName} (#${h.animalId})`,
+            `${h.species} / ${h.breed}`,
+            h.weightKg ? h.weightKg.toFixed(2).replace('.', ',') : '—',
+            h.clientName,
+            h.boxLabel,
+            h.admittedAt,
+            h.admittedBy,
+            h.dischargedAt,
+            h.dischargedBy,
+          ]),
+        };
       default:
         return {
           title: 'Planos e Pacotes Configurados',
@@ -328,8 +482,15 @@ export function ReportsModule() {
     fiscalDocs,
     grooming,
     boxes,
+    hospitalizationRecords,
     configRegistries,
+    commissions,
   ]);
+
+  const totalReportRows = reportData?.rows.length ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalReportRows / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const visibleRows = reportData ? reportData.rows.slice((safePage - 1) * pageSize, safePage * pageSize) : [];
 
   return (
     <div className="h-[calc(100vh-44px)] flex bg-white overflow-hidden">
@@ -365,7 +526,10 @@ export function ReportsModule() {
                       <button
                         key={rep.id}
                         type="button"
-                        onClick={() => setSelectedReportId(rep.id)}
+                        onClick={() => {
+                          setSelectedReportId(rep.id);
+                          setPage(1);
+                        }}
                         className={`w-full pl-6 pr-3 py-2 text-left text-[12px] transition-colors cursor-pointer ${
                           selectedReportId === rep.id
                             ? 'bg-[#337AB7] text-white font-medium'
@@ -439,7 +603,7 @@ export function ReportsModule() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {reportData.rows.map((row, rIdx) => (
+                  {visibleRows.map((row, rIdx) => (
                     <tr key={rIdx} className={rIdx % 2 === 0 ? 'bg-white' : 'bg-[#F8F9FA]'}>
                       {row.map((cell, cIdx) => (
                         <td key={cIdx} className="py-2 px-3 tabular-nums text-slate-700">
@@ -451,6 +615,16 @@ export function ReportsModule() {
                 </tbody>
               </table>
             </div>
+
+            {totalReportRows > pageSize && (
+              <Pagination
+                page={safePage}
+                totalPages={totalPages}
+                totalItems={totalReportRows}
+                pageSize={pageSize}
+                onPageChange={setPage}
+              />
+            )}
           </div>
         )}
       </div>

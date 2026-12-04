@@ -8,6 +8,7 @@ export type ModuleId =
   | 'estetica'
   | 'financeiro-caixas'
   | 'financeiro-lancamentos'
+  | 'financeiro-comissoes'
   | 'financeiro-fiscal'
   | 'estoque-compras'
   | 'estoque-produtos'
@@ -24,6 +25,7 @@ export interface Client {
   name: string;
   cpfCnpj: string;
   phone: string;
+  whatsapp?: string;
   secondaryPhone?: string;
   email: string;
   address?: string;
@@ -32,6 +34,9 @@ export interface Client {
   howFound?: string;
   createdBy: string;
   createdAt: string; // e.g. "03/12/26 09:50"
+  updatedAt?: string;
+  updatedBy?: string;
+  animalCount?: number;
   balance: number; // positive means debt / conta em aberto
   status: 'ATIVO' | 'INATIVO';
   birthday?: string; // DD/MM
@@ -82,6 +87,8 @@ export interface Animal {
   coat: string;
   weightKg?: number;
   weightDate?: string;
+  createdAt?: string;
+  tutorContact?: string;
   birthday?: string; // DD/MM
   isBirthdayToday?: boolean;
   status: 'ATIVO' | 'INATIVO' | 'ÓBITO';
@@ -196,6 +203,9 @@ export interface FinancialEntry {
   id: string;
   date: string; // DD/MM
   fullDate: string; // YYYY-MM-DD
+  dueDate?: string; // DD/MM/YYYY
+  paidDate?: string; // DD/MM/YYYY
+  rawStatus?: string; // Pago, Vencido, Transf, Aberto
   type: 'receita' | 'despesa' | 'transferencia_entrada' | 'transferencia_saida';
   status: 'realizado' | 'previsto';
   description: string;
@@ -205,8 +215,33 @@ export interface FinancialEntry {
   account: string;
   installment?: string;
   grossValue?: number;
+  discount?: number;
+  fees?: number;
   netValue: number;
+  group?: string;
   category?: string;
+}
+
+export interface CommissionRecord {
+  id: number;
+  user: string;
+  date: string; // DD/MM/YYYY
+  time: string; // HH:mm
+  productCode: string;
+  productName: string;
+  groupCode: string;
+  group: string;
+  finMovCode: string;
+  paymentStatus: string;
+  qty: number;
+  totalValue: number;
+  costValue: number;
+  clientName: string;
+  animalName: string;
+  type: string;
+  reason: string;
+  percentage: number;
+  commissionValue: number;
 }
 
 export interface Purchase {
@@ -224,16 +259,37 @@ export interface Purchase {
   items?: { productId: number; productName: string; qty: number; unitCost: number }[];
 }
 
+export interface HospitalizationRecord {
+  id: number;
+  animalId: number;
+  animalName: string;
+  species: string;
+  breed: string;
+  size: string;
+  weightKg?: number;
+  clientId: number;
+  clientName: string;
+  boxLabel: string;
+  admittedAt: string;
+  admittedBy: string;
+  dischargedAt: string;
+  dischargedBy: string;
+}
+
 export interface ProductService {
   id: number;
   barcode?: string;
   name: string;
   type: 'Prod' | 'Serv';
+  groupCode?: string;
   group: string;
   brand?: string;
+  unit?: string;
+  supplier?: string;
   stock: number | null; // null for services
   minStock?: number;
   maxStock?: number;
+  stockAlertStatus?: 'Abaixo' | 'No mínimo' | 'Próx mínimo';
   fractionated: boolean;
   costPrice: number;
   profitMargin: number;

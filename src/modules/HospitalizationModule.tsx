@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   HeartPulse,
   GraduationCap,
@@ -12,14 +12,19 @@ import {
   Home,
   CheckCircle2,
   ArrowRightLeft,
+  History,
+  Search,
+  Upload,
 } from 'lucide-react';
 import { useClinic } from '../context/ClinicContext';
 import { HospitalizationBox } from '../types/clinic';
 import { Modal } from '../components/common/Modal';
+import { Pagination } from '../components/common/Pagination';
 
 export function HospitalizationModule() {
   const {
     boxes,
+    hospitalizationRecords,
     animals,
     admitAnimalToBox,
     dischargeBox,
@@ -29,8 +34,17 @@ export function HospitalizationModule() {
     addEvolutionToBox,
     setSelectedAnimalIdForModal,
     setSelectedClientIdForModal,
+    importCsvFile,
     addToast,
   } = useClinic();
+
+  const [mainTab, setMainTab] = useState<'boxes' | 'history'>('boxes');
+  const [histSearch, setHistSearch] = useState('');
+  const [histSpecies, setHistSpecies] = useState('Todas');
+  const [histBox, setHistBox] = useState('Todos');
+  const [histPage, setHistPage] = useState(1);
+  const histFileRef = useRef<HTMLInputElement | null>(null);
+  const histPageSize = 25;
 
   const [situationFilter, setSituationFilter] = useState<'Todas' | 'Estável' | 'Observação' | 'Crítico'>('Todas');
   const [admitModalBox, setAdmitModalBox] = useState<number | null>(null);
@@ -85,20 +99,104 @@ export function HospitalizationModule() {
     setAdmitModalBox(null);
   };
 
+  const historyMeta = useMemo(() => {
+    const speciesSet = new Set<string>();
+    const boxSet = new Set<string>();
+    const uniqueAnimals = new Set<number>();
+    for (const r of hospitalizationRecords) {
+      if (r.species) speciesSet.add(r.species);
+      if (r.boxLabel) boxSet.add(r.boxLabel);
+      if (r.animalId) uniqueAnimals.add(r.animalId);
+    }
+    return {
+      species: Array.from(speciesSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      boxes: Array.from(boxSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      uniqueAnimalsCount: uniqueAnimals.size,
+    };
+  }, [hospitalizationRecords]);
+
+  const filteredHistory = useMemo(() => {
+    const q = histSearch.trim().toLowerCase();
+    return hospitalizationRecords.filter((r) => {
+      if (histSpecies !== 'Todas' && r.species !== histSpecies) return false;
+      if (histBox !== 'Todos' && r.boxLabel !== histBox) return false;
+      if (q) {
+        return (
+          r.animalName.toLowerCase().includes(q) ||
+          r.clientName.toLowerCase().includes(q) ||
+          String(r.animalId).includes(q) ||
+          String(r.clientId).includes(q) ||
+          r.boxLabel.toLowerCase().includes(q) ||
+          r.admittedBy.toLowerCase().includes(q) ||
+          r.dischargedBy.toLowerCase().includes(q) ||
+          r.breed.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [hospitalizationRecords, histSearch, histSpecies, histBox]);
+
+  const histTotalPages = Math.max(1, Math.ceil(filteredHistory.length / histPageSize));
+  const histSafePage = Math.min(histPage, histTotalPages);
+  const paginatedHistory = filteredHistory.slice(
+    (histSafePage - 1) * histPageSize,
+    histSafePage * histPageSize
+  );
+
   return (
     <div className="p-3.5 md:p-4 space-y-3">
-      {/* Header */}
-      <div className="flex items-center gap-2">
-        <div className="w-7 h-7 rounded bg-[#4A4F55] text-white flex items-center justify-center">
-          <HeartPulse className="w-4 h-4" />
+      <input
+        ref={histFileRef}
+        type="file"
+        accept=".csv,text/csv"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          await importCsvFile('hospitalizations', file);
+          setHistPage(1);
+        }}
+        className="hidden"
+      />
+
+      {/* Header + View Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded bg-[#4A4F55] text-white flex items-center justify-center">
+            <HeartPulse className="w-4 h-4" />
+          </div>
+          <h1 className="text-[17px] font-medium text-[#333] flex items-center gap-2">
+            Internação
+            <GraduationCap className="w-4 h-4 text-[#A94442]" />
+          </h1>
         </div>
-        <h1 className="text-[17px] font-medium text-[#333] flex items-center gap-2">
-          Internação
-          <GraduationCap className="w-4 h-4 text-[#A94442]" />
-        </h1>
+
+        <div className="inline-flex rounded border border-slate-300 bg-white overflow-hidden text-[12.5px]">
+          <button
+            type="button"
+            onClick={() => setMainTab('boxes')}
+            className={`px-3 py-1.5 font-medium flex items-center gap-1.5 cursor-pointer ${
+              mainTab === 'boxes' ? 'bg-[#337AB7] text-white' : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <Home className="w-3.5 h-3.5" /> Alojamentos Ativos ({boxes.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMainTab('history')}
+            className={`px-3 py-1.5 font-medium flex items-center gap-1.5 border-l border-slate-300 cursor-pointer ${
+              mainTab === 'history' ? 'bg-[#337AB7] text-white' : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" /> Histórico de Internações (
+            {hospitalizationRecords.length.toLocaleString('pt-BR')})
+          </button>
+        </div>
       </div>
 
-      {/* Toolbar matching screenshot 6 */}
+      {mainTab === 'boxes' ? (
+        <>
+          {/* Toolbar matching screenshot 6 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -285,6 +383,160 @@ export function HospitalizationModule() {
           </div>
         ))}
       </div>
+        </>
+      ) : (
+        <div className="space-y-3">
+          {/* History Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <div className="flex items-center flex-1 min-w-[240px] max-w-[380px]">
+                <input
+                  type="text"
+                  value={histSearch}
+                  onChange={(e) => {
+                    setHistSearch(e.target.value);
+                    setHistPage(1);
+                  }}
+                  placeholder="Animal, tutor, código, raça, box ou responsável..."
+                  className="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-l text-[12.5px] focus:outline-none focus:border-[#3B82C4]"
+                />
+                <span className="px-2.5 py-1.5 bg-white border border-l-0 border-slate-300 rounded-r text-slate-500">
+                  <Search className="w-4 h-4" />
+                </span>
+              </div>
+
+              <select
+                value={histSpecies}
+                onChange={(e) => {
+                  setHistSpecies(e.target.value);
+                  setHistPage(1);
+                }}
+                className="px-2.5 py-1.5 bg-white border border-slate-300 rounded text-[12px] text-slate-700 cursor-pointer"
+              >
+                <option value="Todas">Todas espécies</option>
+                {historyMeta.species.map((sp) => (
+                  <option key={sp} value={sp}>
+                    {sp}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={histBox}
+                onChange={(e) => {
+                  setHistBox(e.target.value);
+                  setHistPage(1);
+                }}
+                className="px-2.5 py-1.5 bg-white border border-slate-300 rounded text-[12px] text-slate-700 cursor-pointer"
+              >
+                <option value="Todos">Todos alojamentos</option>
+                {historyMeta.boxes.map((bx) => (
+                  <option key={bx} value={bx}>
+                    {bx}
+                  </option>
+                ))}
+              </select>
+
+              <span className="px-2.5 py-1.5 rounded bg-[#EEEEEE] border border-slate-200 text-[12px] text-slate-600 tabular-nums">
+                {filteredHistory.length.toLocaleString('pt-BR')} internações ·{' '}
+                {historyMeta.uniqueAnimalsCount.toLocaleString('pt-BR')} pacientes
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => histFileRef.current?.click()}
+              className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[12px] flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#337AB7]" /> Importar CSV
+            </button>
+          </div>
+
+          {/* History Table */}
+          <div className="bg-white border border-slate-200 rounded overflow-x-auto">
+            <table className="w-full text-[12.5px] text-left">
+              <thead className="bg-[#F8F9FA] border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="py-2.5 px-3 font-medium">#</th>
+                  <th className="py-2.5 px-3 font-medium">Paciente</th>
+                  <th className="py-2.5 px-2 font-medium">Espécie / Raça</th>
+                  <th className="py-2.5 px-2 font-medium text-right">Peso</th>
+                  <th className="py-2.5 px-3 font-medium">Tutor(a)</th>
+                  <th className="py-2.5 px-2 font-medium">Alojamento</th>
+                  <th className="py-2.5 px-2 font-medium">Admissão</th>
+                  <th className="py-2.5 px-3 font-medium">Alta / Óbito</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {paginatedHistory.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-8 text-center text-slate-400">
+                      Nenhum registro de internação encontrado.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedHistory.map((rec, idx) => (
+                    <tr key={rec.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-[#F8F9FA]'}>
+                      <td className="py-2 px-3 text-slate-500 tabular-nums">{rec.id}</td>
+                      <td className="py-2 px-3">
+                        <button
+                          type="button"
+                          onClick={() => rec.animalId > 0 && setSelectedAnimalIdForModal(rec.animalId)}
+                          className="text-[#337AB7] hover:underline font-medium text-left cursor-pointer"
+                        >
+                          {rec.animalName}
+                        </button>
+                        <div className="text-[10.5px] text-slate-400 tabular-nums">Cód: {rec.animalId}</div>
+                      </td>
+                      <td className="py-2 px-2">
+                        <div className="text-slate-700">{rec.species}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {rec.breed}
+                          {rec.size && rec.size !== '—' ? ` · ${rec.size}` : ''}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 text-right tabular-nums text-slate-700 whitespace-nowrap">
+                        {rec.weightKg ? `${rec.weightKg.toFixed(2).replace('.', ',')} kg` : '—'}
+                      </td>
+                      <td className="py-2 px-3">
+                        <button
+                          type="button"
+                          onClick={() => rec.clientId > 0 && setSelectedClientIdForModal(rec.clientId)}
+                          className="text-[#337AB7] hover:underline text-left cursor-pointer"
+                        >
+                          {rec.clientName}
+                        </button>
+                        <div className="text-[10.5px] text-slate-400 tabular-nums">Cód: {rec.clientId}</div>
+                      </td>
+                      <td className="py-2 px-2 whitespace-nowrap">
+                        <span className="px-2 py-0.5 rounded bg-[#1D5CA8] text-white text-[11px] font-semibold">
+                          {rec.boxLabel}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 tabular-nums leading-tight whitespace-nowrap">
+                        <div className="text-slate-700">{rec.admittedAt || '—'}</div>
+                        <div className="text-[10.5px] text-slate-500">por {rec.admittedBy}</div>
+                      </td>
+                      <td className="py-2 px-3 tabular-nums leading-tight whitespace-nowrap">
+                        <div className="text-slate-700">{rec.dischargedAt || 'Em andamento'}</div>
+                        <div className="text-[10.5px] text-slate-500">por {rec.dischargedBy}</div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            page={histSafePage}
+            totalPages={histTotalPages}
+            totalItems={filteredHistory.length}
+            pageSize={histPageSize}
+            onPageChange={setHistPage}
+          />
+        </div>
+      )}
 
       {/* Admit Animal Modal */}
       <Modal
@@ -301,7 +553,7 @@ export function HospitalizationModule() {
               onChange={(e) => setAdmitAnimalId(Number(e.target.value))}
               className="w-full px-3 py-1.5 border border-slate-300 rounded text-[13px]"
             >
-              {animals.map((a) => (
+              {animals.slice(0, 150).map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name} ({a.species}) — Tutor(a): {a.clientName}
                 </option>

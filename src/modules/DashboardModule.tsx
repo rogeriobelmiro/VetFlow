@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   TrendingUp,
   ChevronDown,
@@ -54,12 +54,48 @@ export function DashboardModule() {
   const overdueVaccines = vaccines.filter((v) => v.status === 'Vencido');
   const openAccountClients = clients.filter((c) => c.balance > 0);
 
-  const chartData = chartPeriod === 'ano' ? MONTHLY_CHART_DATA : MONTHLY_CHART_DATA.slice(6);
-  const maxVal = 60;
+  const liveMonthlyData = useMemo(() => {
+    if (clients.length < 50 && animals.length < 50) return MONTHLY_CHART_DATA;
+    const cliByMonth = new Array<number>(12).fill(0);
+    const aniByMonth = new Array<number>(12).fill(0);
 
-  // Baseline counts reflecting the clinic scale in the screenshot plus any newly added records
-  const totalClientsDisplay = 3682 + Math.max(0, clients.length - 18);
-  const totalAnimalsDisplay = 8748 + Math.max(0, animals.length - 32);
+    for (let i = 0; i < clients.length; i++) {
+      const dt = clients[i].createdAt;
+      // Format: DD/MM/26 HH:mm or DD/MM/2026
+      const match = /^(\d{2})\/(\d{2})\/(20)?(\d{2})/.exec(dt);
+      if (match && match[4] === '26') {
+        const mIdx = parseInt(match[2], 10) - 1;
+        if (mIdx >= 0 && mIdx < 12) cliByMonth[mIdx]++;
+      }
+    }
+
+    for (let i = 0; i < animals.length; i++) {
+      const dt = animals[i].createdAt ?? '';
+      const match = /^(\d{2})\/(\d{2})\/(20)?(\d{2})/.exec(dt);
+      if (match && match[4] === '26') {
+        const mIdx = parseInt(match[2], 10) - 1;
+        if (mIdx >= 0 && mIdx < 12) aniByMonth[mIdx]++;
+      }
+    }
+
+    const total2026 = cliByMonth.reduce((a, b) => a + b, 0) + aniByMonth.reduce((a, b) => a + b, 0);
+    if (total2026 === 0) return MONTHLY_CHART_DATA;
+
+    return Array.from({ length: 12 }, (_, idx) => ({
+      month: `${idx + 1}/2026`,
+      clientes: cliByMonth[idx],
+      animais: aniByMonth[idx],
+    }));
+  }, [clients, animals]);
+
+  const chartData = chartPeriod === 'ano' ? liveMonthlyData : liveMonthlyData.slice(6);
+  const peakVal = chartData.reduce((acc, d) => Math.max(acc, d.clientes, d.animais), 0);
+  const maxVal = Math.max(60, Math.ceil(peakVal / 30) * 30);
+  const yTicks = [6, 5, 4, 3, 2, 1, 0].map((step) => Math.round((maxVal * step) / 6));
+
+  // Real live counts from imported clinic data
+  const totalClientsDisplay = clients.length;
+  const totalAnimalsDisplay = animals.length;
 
   return (
     <div className="p-3.5 md:p-4 space-y-3.5 max-w-[1680px]">
@@ -575,8 +611,8 @@ export function DashboardModule() {
               {/* Clean Responsive SVG Grouped Bar Chart */}
               <div className="relative h-[270px] w-full flex">
                 {/* Y-axis labels */}
-                <div className="flex flex-col justify-between text-[11px] text-slate-500 pr-2 pb-6 tabular-nums text-right w-8 shrink-0">
-                  {[60, 50, 40, 30, 20, 10, 0].map((v) => (
+                <div className="flex flex-col justify-between text-[11px] text-slate-500 pr-2 pb-6 tabular-nums text-right w-9 shrink-0">
+                  {yTicks.map((v) => (
                     <span key={v}>{v}</span>
                   ))}
                 </div>

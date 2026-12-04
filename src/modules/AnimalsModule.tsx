@@ -16,10 +16,12 @@ import {
   User,
   Scale,
   ChevronDown,
+  Upload,
 } from 'lucide-react';
 import { useClinic } from '../context/ClinicContext';
 import { Animal } from '../types/clinic';
 import { Modal } from '../components/common/Modal';
+import { Pagination } from '../components/common/Pagination';
 
 export function AnimalsModule() {
   const {
@@ -29,13 +31,17 @@ export function AnimalsModule() {
     setSelectedAnimalIdForModal,
     setSelectedClientIdForModal,
     setActiveModule,
+    importCsvFile,
     addToast,
   } = useClinic();
 
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const [onlyActive, setOnlyActive] = useState(true);
   const [speciesFilter, setSpeciesFilter] = useState<string>('Todas');
+  const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
+  const [tutorSearch, setTutorSearch] = useState('');
 
   // Create form
   const [name, setName] = useState('');
@@ -48,22 +54,42 @@ export function AnimalsModule() {
   const [coat, setCoat] = useState('Pelagem Bicolor');
   const [weight, setWeight] = useState('');
 
+  const pageSize = 24;
+
   const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return animals.filter((a) => {
       if (onlyActive && a.status !== 'ATIVO') return false;
       if (speciesFilter !== 'Todas' && a.species !== speciesFilter) return false;
-      if (search.trim()) {
-        const q = search.toLowerCase();
+      if (q) {
         return (
           a.name.toLowerCase().includes(q) ||
           a.clientName.toLowerCase().includes(q) ||
           a.breed.toLowerCase().includes(q) ||
+          (a.tutorContact?.toLowerCase().includes(q) ?? false) ||
           String(a.id).includes(q)
         );
       }
       return true;
     });
   }, [animals, onlyActive, speciesFilter, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const tutorOptions = useMemo(() => {
+    const q = tutorSearch.trim().toLowerCase();
+    if (!q) return clients.slice(0, 120);
+    const matches = [];
+    for (let i = 0; i < clients.length && matches.length < 120; i++) {
+      const c = clients[i];
+      if (c.name.toLowerCase().includes(q) || String(c.id).includes(q)) {
+        matches.push(c);
+      }
+    }
+    return matches;
+  }, [clients, tutorSearch]);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,7 +114,7 @@ export function AnimalsModule() {
     setCreateOpen(false);
   };
 
-  const totalDisplay = 7826 + Math.max(0, animals.length - 32);
+  const totalDisplay = filtered.length;
 
   return (
     <div className="p-3.5 md:p-4 space-y-3">
@@ -110,8 +136,11 @@ export function AnimalsModule() {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Animal, Tutor, Telefone ou Documento"
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Animal, Tutor, Raça, Código ou Contato"
             className="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-l text-[12.5px] focus:outline-none focus:border-[#3B82C4]"
           />
           <button
@@ -123,7 +152,10 @@ export function AnimalsModule() {
           </button>
           <select
             value={speciesFilter}
-            onChange={(e) => setSpeciesFilter(e.target.value)}
+            onChange={(e) => {
+              setSpeciesFilter(e.target.value);
+              setPage(1);
+            }}
             className="px-2 py-1.5 bg-white border border-l-0 border-slate-300 rounded-r text-[12px] text-slate-600 cursor-pointer"
             title="Filtrar por espécie"
           >
@@ -131,20 +163,49 @@ export function AnimalsModule() {
             <option value="Canino">Canino</option>
             <option value="Felino">Felino</option>
             <option value="Ave">Ave</option>
+            <option value="Roedor">Roedor</option>
+            <option value="Exótico">Exótico</option>
           </select>
         </div>
 
         <button
           type="button"
-          onClick={() => setCreateOpen(true)}
+          onClick={() => {
+            setClientId(clients[0]?.id ?? 3683);
+            setTutorSearch('');
+            setCreateOpen(true);
+          }}
           className="px-3.5 py-1.5 rounded bg-[#5CB85C] hover:bg-[#449D44] text-white text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer"
         >
           <PlusCircle className="w-3.5 h-3.5" /> Incluir
         </button>
 
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".csv"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+              void importCsvFile('animals', file);
+              setPage(1);
+            }
+            e.target.value = '';
+          }}
+        />
         <button
           type="button"
-          onClick={() => addToast('Lista de animais atualizada.', 'info')}
+          onClick={() => fileInputRef.current?.click()}
+          className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer"
+          title="Importar Lista de Animais (.csv)"
+        >
+          <Upload className="w-3.5 h-3.5 text-[#337AB7]" /> Importar CSV
+        </button>
+
+        <button
+          type="button"
+          onClick={() => addToast(`${animals.length.toLocaleString('pt-BR')} animais carregados.`, 'info')}
           className="p-2 rounded bg-[#337AB7] hover:bg-[#286090] text-white cursor-pointer"
           title="Atualizar"
         >
@@ -184,7 +245,7 @@ export function AnimalsModule() {
 
       {/* 3-Column Animal Cards Grid matching screenshot 4 */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-        {filtered.map((a) => {
+        {paginated.map((a) => {
           const isFemale = a.sex.toLowerCase().includes('fêmea');
           return (
             <div
@@ -223,7 +284,10 @@ export function AnimalsModule() {
                     Tutor(a):{' '}
                     <button
                       type="button"
-                      onClick={() => setSelectedClientIdForModal(a.clientId)}
+                      onClick={() => {
+                        if (a.clientId > 0) setSelectedClientIdForModal(a.clientId);
+                        else addToast(`Tutor(a): ${a.clientName}${a.tutorContact ? ` — ${a.tutorContact}` : ''}`, 'info');
+                      }}
                       className="hover:text-[#337AB7] hover:underline cursor-pointer"
                     >
                       {a.clientName}
@@ -298,6 +362,15 @@ export function AnimalsModule() {
         })}
       </div>
 
+      {/* Windowed Pagination */}
+      <Pagination
+        page={safePage}
+        totalPages={totalPages}
+        totalItems={filtered.length}
+        pageSize={pageSize}
+        onPageChange={setPage}
+      />
+
       {/* Create Animal Modal */}
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Incluir Novo Animal" size="md">
         <form onSubmit={handleCreate} className="space-y-3">
@@ -314,12 +387,19 @@ export function AnimalsModule() {
             </div>
             <div>
               <label className="block text-[12px] font-medium text-slate-700 mb-1">Tutor(a) *</label>
+              <input
+                type="text"
+                value={tutorSearch}
+                onChange={(e) => setTutorSearch(e.target.value)}
+                placeholder="Filtrar tutor por nome ou código..."
+                className="w-full px-2.5 py-1 mb-1 border border-slate-200 rounded text-[12px]"
+              />
               <select
                 value={clientId}
                 onChange={(e) => setClientId(Number(e.target.value))}
                 className="w-full px-3 py-1.5 border border-slate-300 rounded text-[13px]"
               >
-                {clients.map((c) => (
+                {tutorOptions.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} (Cód: {c.id})
                   </option>
